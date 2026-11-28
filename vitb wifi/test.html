@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VITB WiFi Radar - Quick Drop</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #070b14; color: #f8fafc; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; }
+    .box { background: #0f172a; border: 1px solid rgba(148,163,184,0.2); padding: 24px; border-radius: 14px; width: 92%; max-width: 380px; text-align: center; }
+    select, input, button { width: 100%; padding: 12px; margin-top: 10px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.2); font-size: 15px; box-sizing: border-box; background: #1e293b; color: #fff; }
+    button { background: #2563eb; border: none; font-weight: 700; cursor: pointer; }
+    #result { margin-top: 16px; font-size: 16px; }
+  </style>
+</head>
+<body>
+
+<div class="box">
+  <h2>🛰️ VITB WiFi Radar</h2>
+  <p style="color:#94a3b8; font-size:13px;">Drop a live WiFi reading for your block onto the campus heatmap</p>
+  <select id="loc-select"></select>
+  <input id="ssid-input" placeholder="WiFi Name (e.g. VITB-Hostel)" />
+  <button id="start-btn" onclick="startTest()">⚡ Drop Live Reading</button>
+  <div id="result"></div>
+  <br>
+  <a href="index.html" style="color:#00e5ff; text-decoration:none; font-size:14px;">← Open Live Tactical Heatmap</a>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script>
+  let deviceId = localStorage.getItem("vitb_device_id");
+  if (!deviceId) {
+    deviceId = "DEV-" + Math.random().toString(36).substring(2, 7).toUpperCase();
+    localStorage.setItem("vitb_device_id", deviceId);
+  }
+
+  const select = document.getElementById("loc-select");
+  CAMPUS_LOCATIONS.forEach((loc, idx) => {
+    const opt = document.createElement("option");
+    opt.value = idx;
+    opt.textContent = loc.name;
+    select.appendChild(opt);
+  });
+
+  const urlLoc = new URLSearchParams(window.location.search).get("loc");
+  if (urlLoc) {
+    const foundIdx = CAMPUS_LOCATIONS.findIndex(l => l.name.toLowerCase().includes(urlLoc.toLowerCase()));
+    if (foundIdx !== -1) select.value = foundIdx;
+  }
+
+  async function startTest() {
+    const btn = document.getElementById("start-btn");
+    const resDiv = document.getElementById("result");
+    const loc = CAMPUS_LOCATIONS[select.value];
+    const ssid = document.getElementById("ssid-input").value.trim() || `${loc.name}-WiFi`;
+
+    if (!db) {
+      resDiv.innerHTML = "❌ Check SUPABASE_KEY in config.js";
+      return;
+    }
+
+    btn.disabled = true;
+    resDiv.innerHTML = "📡 Measuring router latency & speed...";
+
+    let latency = 450;
+    let mbps = 0.5;
+    const testUrl = `${SUPABASE_URL}/storage/v1/object/public/speedtest/testfile.bin`;
+
+    try {
+      const pingCtrl = new AbortController();
+      const pingTimer = setTimeout(() => pingCtrl.abort(), 5000);
+      const p1 = performance.now();
+      await fetch(`${testUrl}?p=${Date.now()}`, { method: "HEAD", cache: "no-store", signal: pingCtrl.signal });
+      latency = Math.round(performance.now() - p1);
+      clearTimeout(pingTimer);
+
+      const dlCtrl = new AbortController();
+      const dlTimer = setTimeout(() => dlCtrl.abort(), 8000);
+      const d1 = performance.now();
+      const res = await fetch(`${testUrl}?d=${Date.now()}`, { cache: "no-store", signal: dlCtrl.signal });
+      const reader = res.body.getReader();
+      let receivedBytes = 0;
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          receivedBytes += value.length;
+        }
+      } catch (streamErr) {}
+      clearTimeout(dlTimer);
+
+      const secs = Math.max((performance.now() - d1) / 1000, 0.1);
+      mbps = receivedBytes > 0 ? Number((((receivedBytes * 8) / secs) / 1000000).toFixed(2)) : 0.4;
+    } catch (e) {
+      mbps = 0.5;
+      latency = 450;
+    }
+
+    try {
+      const { error } = await db.from("wifi_tests").insert([{
+        location_name: loc.name,
+        lat: loc.lat,
+        lng: loc.lng,
+        download_mbps: mbps,
+        latency_ms: latency,
+        device_id: deviceId,
+        wifi_ssid: ssid
+      }]);
+
+      if (error) throw error;
+
+      resDiv.innerHTML = `✅ <b>${mbps} Mbps</b> | Ping: <b>${latency} ms</b><br><small style="color:#00e5ff;">Added to live heatmap (${deviceId})!</small>`;
+    } catch (e) {
+      resDiv.innerHTML = `❌ ${e.message || "Failed to log reading"}`;
+    }
+    btn.disabled = false;
+  }
+</script>
+</body>
+</html>
